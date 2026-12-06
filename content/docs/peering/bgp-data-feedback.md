@@ -15,25 +15,27 @@ After starting your PeerLab environment and establishing BGP sessions, confirm t
 
 ### Check Announcement Status
 
+Look up your prefix in the current routing state. Each row is one IXP router (`router_addr`) that holds it:
+
 ```sh
 curl -X POST "https://nxthdr.dev/api/query/" \
   -u "read:read" \
   -H "Content-Type: text/plain" \
   -d "SELECT
-    time_received_ns,
+    router_addr,
     peer_addr,
-    prefix_addr,
-    prefix_len,
-    announced,
+    peer_asn,
     as_path,
-    next_hop
-FROM bmp.updates
-WHERE peer_asn = YOUR_ASN
-ORDER BY time_received_ns DESC
-LIMIT 20 FORMAT CSVWithNames"
+    next_hop,
+    stale
+FROM bmp.rib_prefix(prefix = 'YOUR_PREFIX', len = 48)
+WHERE is_post_policy AND peer_asn = YOUR_ASN
+FORMAT CSVWithNames"
 ```
 
-The `announced` field indicates whether the update is an announcement (`true`) or a withdrawal (`false`).
+A row means the router received your announcement **and accepted it**: it matches your leased prefix and ASN. No row means the router did not accept it. Either the session is down, or the announcement was rejected by the import filter (wrong prefix, wrong ASN, or no active lease). The rejected announcement itself does not appear in the data. `stale = true` means the router stopped reporting; the row is its last known state.
+
+The update log (`bmp.updates`) shows every announcement and withdrawal over the last 7 days, and is the place to follow changes over time (below). For "is it announced right now", use the routing state: a single update row tells you nothing about what happened after it.
 
 ### Track Announcement and Withdrawal History
 

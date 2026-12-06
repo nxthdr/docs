@@ -64,14 +64,46 @@ LIMIT 10 FORMAT CSVWithNames"
 
 ### Peering Dataset
 
-The peering dataset is available in the `bmp.updates` table. Each router of as215011, including those inside IXPs, sends BMP messages to [risotto](https://github.com/nxthdr/risotto), which records the updates in a ClickHouse database.
+Each router of as215011, including those inside IXPs, sends BMP messages to [risotto](https://github.com/nxthdr/risotto), which records them in a ClickHouse database. The dataset comes in two forms:
 
-Each row corresponds to an update or a withdraw, capturing prefixes, AS paths, communities, and other attributes. This dataset is perfect for analyzing BGP routing dynamics, prefix announcements, and AS relationship studies.
+* **Update log** (`bmp.updates`, 7 days): one row per announcement or withdrawal, with prefixes, AS paths, communities, and other attributes. Use it for routing dynamics: churn, convergence, path changes over time. Session events are in `bmp.peer_events` (Peer Up / Peer Down).
+* **Current routing state**: the routes each router holds right now, rebuilt from the log. Use it to answer "what does as215011 see for this prefix, now?"
 
-**Example Query**
+**Current routing state**
 
-Example Query
-Find prefixes with the most BGP communities in the last 24 hours:
+Query the routing state through these views, which apply the BGP session lifecycle (a Peer Down withdraws all the routes of that neighbor):
+
+| View | Returns |
+|---|---|
+| `bmp.rib_prefix(prefix = '2001:db8::', len = 32)` | one prefix, on every router |
+| `bmp.rib_source_asn(asn = 13335)` | every route originated by one AS |
+| `bmp.rib_router(router = '<router address>', peer = '::')` | one router (`peer` = one neighbor's address, or `'::'` for all) |
+| `bmp.rib_current` | every router (computes the whole state, slow: prefer the views above) |
+
+Each row is one route as received from one neighbor, with two flags:
+
+* `is_post_policy`: `false` for the route as the neighbor sent it, `true` after as215011's import filters (RPKI, PeerLab ownership checks). Filter on it, or every route is counted twice. Pre-policy rows exist only for route-server sessions; other sessions report accepted routes only.
+* `stale`: the router stopped reporting (BMP session lost); the route is its last known state. `refreshing`: the neighbor is re-sending its routes after a reconnection.
+
+{{< callout type="warning" >}}
+Don't read the underlying `bmp.rib` table directly: it is raw storage that keeps the routes of neighbors that went down and of sessions that ended. It does not represent the current state.
+{{< /callout >}}
+
+**Example Queries**
+
+How as215011 currently reaches a prefix, from every router (accepted routes only):
+
+```sh
+curl -X POST "https://nxthdr.dev/api/query/" \
+  -u "read:read" \
+  -H "Content-Type: text/plain" \
+  -d "SELECT router_addr, peer_asn, as_path, next_hop, stale
+FROM bmp.rib_prefix(prefix = '2a06:de00:50::', len = 48)
+WHERE is_post_policy
+FORMAT PrettyCompact"
+```
+
+Find prefixes with the most BGP communities in the last 24 hours (update log):
 
 ```sh
 curl -X POST "https://nxthdr.dev/api/query/" \
