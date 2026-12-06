@@ -82,7 +82,7 @@ Query the routing state through these views, which apply the BGP session lifecyc
 
 Each row is one route as received from one neighbor, with two flags:
 
-* `is_post_policy`: `false` for the route as the neighbor sent it, `true` after as215011's import filters (RPKI, PeerLab ownership checks). Filter on it, or every route is counted twice. Pre-policy rows exist only for route-server sessions; other sessions report accepted routes only.
+* `is_post_policy`: `false` for the route as the neighbor sent it, `true` after as215011's import filters (RPKI, PeerLab ownership checks). Filter on it, or every route is counted twice. Pre-policy rows exist for route-server and PeerLab sessions; transit sessions report accepted routes only.
 * `stale`: the router stopped reporting (BMP session lost); the route is its last known state. `refreshing`: the neighbor is re-sending its routes after a reconnection.
 
 {{< callout type="warning" >}}

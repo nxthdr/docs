@@ -13,6 +13,10 @@ All data is accessible via ClickHouse SQL queries. See the [datasets](/docs/data
 
 After starting your PeerLab environment and establishing BGP sessions, confirm that your prefix announcements are being received by the IXP servers.
 
+{{< callout type="info" >}}
+Identify your routes by **your leased prefix**, not by `peer_asn`: PeerLab sessions are created dynamically, and the IXP routers report them with `peer_asn = 0`. Your ASN is in the AS path (`as_path`, and `source_asn` in the routing-state views).
+{{< /callout >}}
+
 ### Check Announcement Status
 
 Look up your prefix in the current routing state. Each row is one IXP router (`router_addr`) that holds it:
@@ -23,17 +27,28 @@ curl -X POST "https://nxthdr.dev/api/query/" \
   -H "Content-Type: text/plain" \
   -d "SELECT
     router_addr,
-    peer_addr,
-    peer_asn,
+    is_post_policy,
+    source_asn,
     as_path,
     next_hop,
     stale
 FROM bmp.rib_prefix(prefix = 'YOUR_PREFIX', len = 48)
-WHERE is_post_policy AND peer_asn = YOUR_ASN
+ORDER BY router_addr, is_post_policy
 FORMAT CSVWithNames"
 ```
 
-A row means the router received your announcement **and accepted it**: it matches your leased prefix and ASN. No row means the router did not accept it. Either the session is down, or the announcement was rejected by the import filter (wrong prefix, wrong ASN, or no active lease). The rejected announcement itself does not appear in the data. `stale = true` means the router stopped reporting; the row is its last known state.
+Each router reports your announcement twice, before and after its import filter:
+
+* `is_post_policy = false`: the router **received** your announcement, as you sent it.
+* `is_post_policy = true`: the router **accepted** it: the prefix is your active lease and the origin AS (`source_asn`) is your ASN.
+
+| Rows for a router | Meaning |
+|---|---|
+| received and accepted | announced: the router uses your route |
+| received only | **rejected** by the import filter: wrong prefix, wrong ASN, or no active lease |
+| none | the router has not received it: BGP session down, or not announced |
+
+`stale = true` means the router stopped reporting; the row is its last known state.
 
 The update log (`bmp.updates`) shows every announcement and withdrawal over the last 7 days, and is the place to follow changes over time (below). For "is it announced right now", use the routing state: a single update row tells you nothing about what happened after it.
 
@@ -46,13 +61,13 @@ curl -X POST "https://nxthdr.dev/api/query/" \
   -u "read:read" \
   -H "Content-Type: text/plain" \
   -d "SELECT
-    toDateTime(time_received_ns / 1000000000) AS time,
-    peer_addr,
+    toDateTime(time_received_ns) AS time,
+    router_addr,
+    is_post_policy,
     announced,
     as_path
 FROM bmp.updates
-WHERE peer_asn = YOUR_ASN
-  AND prefix_addr = toIPv6('YOUR_PREFIX')
+WHERE prefix_addr = toIPv6('YOUR_PREFIX')
   AND prefix_len = 48
 ORDER BY time_received_ns DESC
 LIMIT 50 FORMAT CSVWithNames"
@@ -118,13 +133,13 @@ curl -X POST "https://nxthdr.dev/api/query/" \
   -H "Content-Type: text/plain" \
   -d "SELECT
     time_received_ns,
-    peer_addr,
-    prefix_addr,
-    prefix_len,
+    router_addr,
     communities,
     large_communities
 FROM bmp.updates
-WHERE peer_asn = YOUR_ASN
+WHERE prefix_addr = toIPv6('YOUR_PREFIX')
+  AND prefix_len = 48
+  AND NOT is_post_policy
   AND announced = true
   AND time_received_ns >= now() - INTERVAL 1 HOUR
 ORDER BY time_received_ns DESC
@@ -164,36 +179,42 @@ curl -X POST "https://nxthdr.dev/api/query/" \
   -u "read:read" \
   -H "Content-Type: text/plain" \
   -d "SELECT
-    toStartOfMinute(toDateTime(time_received_ns / 1000000000)) AS minute,
+    toStartOfMinute(toDateTime(time_received_ns)) AS minute,
     countIf(announced = true) AS announcements,
     countIf(announced = false) AS withdrawals
 FROM bmp.updates
-WHERE peer_asn = YOUR_ASN
+WHERE prefix_addr = toIPv6('YOUR_PREFIX')
+  AND prefix_len = 48
+  AND NOT is_post_policy
+  AND NOT initial_dump
   AND time_received_ns >= now() - INTERVAL 1 HOUR
 GROUP BY minute
 ORDER BY minute DESC
 FORMAT CSVWithNames"
 ```
 
-A healthy prefix should show a single announcement per peer with no withdrawals (except during intentional changes).
+`NOT initial_dump` leaves out the full-table dumps the router re-sends when its monitoring session restarts (daily), so they are not mistaken for churn. When your own BGP session resets, your re-announcement after it is counted: it is a real routing event. A healthy prefix shows no updates at all once announced, except during intentional changes and session resets.
 
 ### Compare Announcements Across IXPs
 
-If you announce from multiple IXP peers, compare how each one receives your routes:
+If you announce to several IXP routers, compare how each one receives your routes (one row per router):
 
 ```sh
 curl -X POST "https://nxthdr.dev/api/query/" \
   -u "read:read" \
   -H "Content-Type: text/plain" \
   -d "SELECT
-    peer_addr,
+    router_addr,
     countIf(announced = true) AS announcements,
     countIf(announced = false) AS withdrawals,
-    max(toDateTime(time_received_ns / 1000000000)) AS last_update
+    max(toDateTime(time_received_ns)) AS last_update
 FROM bmp.updates
-WHERE peer_asn = YOUR_ASN
+WHERE prefix_addr = toIPv6('YOUR_PREFIX')
+  AND prefix_len = 48
+  AND NOT is_post_policy
+  AND NOT initial_dump
   AND time_received_ns >= now() - INTERVAL 1 DAY
-GROUP BY peer_addr
+GROUP BY router_addr
 ORDER BY last_update DESC
 FORMAT CSVWithNames"
 ```
@@ -211,7 +232,7 @@ curl -X POST "https://nxthdr.dev/api/query/" \
   -u "read:read" \
   -H "Content-Type: text/plain" \
   -d "SELECT
-    toStartOfMinute(toDateTime(time_received_ns / 1000000000)) AS minute,
+    toStartOfMinute(toDateTime(time_received_ns)) AS minute,
     sum(bytes * sampling_rate) AS estimated_bytes,
     count(*) AS flow_samples
 FROM flows.records
